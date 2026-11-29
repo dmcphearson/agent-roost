@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2026.11.29
 
 - **License:** the source is now GPL-3.0-only. Releases up to 2026.11.10 stay Apache-2.0, and up to 2026.10.22 MIT
 
