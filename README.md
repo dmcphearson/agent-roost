@@ -197,4 +197,4 @@ Under a Python without Textual, the tests of the Textual screens are skipped. Th
 
 ## License
 
-Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE). Releases up to 2026.10.22 were published under MIT and stay MIT for anyone who has them. The name "Agent Roost" and its logo and icon are not licensed with the code: see [TRADEMARKS.md](TRADEMARKS.md). Issues are welcome; code pull requests are by arrangement.
+The source code is licensed under the [GNU General Public License v3.0 only](LICENSE) (GPL-3.0-only). Copyright (c) 2026 David McPhearson. You may use, modify and redistribute it, but anything you distribute that is based on it must also be released under GPL-3.0 with its source. Releases up to 2026.10.22 were published under MIT, and releases up to 2026.11.10 under Apache-2.0; each stays under its license for anyone who has it. The name "Agent Roost" and its logo and icon are not licensed under the GPL (section 7(e)): see [TRADEMARKS.md](TRADEMARKS.md). Issues are welcome. Pull requests aren't accepted yet: code contributions will need a contributor license agreement, which isn't set up.

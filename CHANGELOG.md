@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **License:** the source is now GPL-3.0-only. Releases up to 2026.11.10 stay Apache-2.0, and up to 2026.10.22 MIT
+
 ## 2026.11.10
 
 - **Where Sessions open, in sight:** the key bar ends with `ctrl+t new tab` or `ctrl+t new window`, `opens tmux window` in tmux, or `opens here` with no terminal set

@@ -16,4 +16,4 @@ The icon is a low-poly wren, the dreoilín: a small brown bird with its tail coc
 
 Regenerate the SVGs with `python3 brand/build_brand.py` (needs fontTools; Quicksand is in `fonts/`, SIL OFL), and the PNGs and the terminal wren too with `--png` (renders with headless Google Chrome; the wren also needs Pillow).
 
-These files are © David McPhearson, all rights reserved, and are not covered by the repository's Apache License (see [TRADEMARKS.md](../TRADEMARKS.md)). The Quicksand font keeps its own SIL Open Font License.
+These files are © David McPhearson, all rights reserved, and are not covered by the repository's GPL-3.0 license (see [TRADEMARKS.md](../TRADEMARKS.md)). The Quicksand font keeps its own SIL Open Font License.
