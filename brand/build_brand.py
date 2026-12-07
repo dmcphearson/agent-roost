@@ -1,4 +1,4 @@
-"""Build Agent Roost brand files: the low-poly wren icon and the logo lockups, wordmark outlined from Quicksand.
+"""Build Agent Roost brand files: the low-poly wren icon and the logo lockups, wordmark outlined from Outfit.
 
 The wren is drawn in source/wren.svg (a 512 px tile, edited in Pixelmator); this script takes the bird from it as is.
 python3 brand/build_brand.py           writes the SVGs to brand/svg
@@ -19,7 +19,7 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 
 HERE = Path(__file__).parent
-FONT = HERE / "fonts/Quicksand-Variable.ttf"
+FONT = HERE / "fonts/Outfit-Variable.ttf"
 WEIGHT = 600  # SemiBold, one weight for both words
 SOURCE = HERE / "source/wren.svg"
 SVG, PNG = HERE / "svg", HERE / "png"
