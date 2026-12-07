@@ -38,6 +38,16 @@ A Python 3 package, `roost/`, started by `bin/roost` (a small launcher). Its com
 
 Calendar versions, `YYYY.MM.XX`, in `VERSION` in `roost/core/config.py` and `version` in `plugin/.claude-plugin/plugin.json` (a test fails if they differ). Note changes in `CHANGELOG.md`. A release is a GitHub release (not just a tag) on main: `install.sh` and `roost update` read the latest one with curl, put its `roost/` and `bin/roost` in `~/.roost/app/<version>`, and copy the launcher to `~/.local/bin/roost`. The Homebrew formula lives in `dmcphearson/homebrew-tap` (`Formula/roost.rb`); after a release, update its `url` and `sha256`, and its Textual resources if `TEXTUAL` changed. roost must keep running on the macOS system Python 3.9.
 
+## The Go rewrite (branch `v2`)
+
+On `v2`, a Go rewrite grows beside the Python tree, which stays until launch. Feature branches for it come off `v2` and their PRs target `v2`.
+
+- Build `go build ./cmd/roost`; test `go test ./...` from the repo root. Tests come from the test-writer first, shown red, as for Python.
+- Packages live under `internal/` (`store`, `fsx`, `index`, `agent`, `terminal`); the binary is `cmd/roost`. The core library owns every read and write of `~/.roost`; the CLI, TUI and MCP server call it.
+- Dependencies: the standard library, `modernc.org/sqlite` (pure Go, so the binary stays static), and Bubble Tea for the TUI. Add no others without asking. The CLI uses the standard `flag` package.
+- Go and Python roost run side by side on the same `~/.roost`. The Go store reads everything Python has written, writes only forms Python reads back the same, and takes a lock for every write. Tests that cross that line run the Python side with `/usr/bin/python3`.
+- No test reads or writes the real `~/.roost` or `~/.claude`: tests point `HOME` at a temp folder.
+
 ## Issues
 
 Plans and tasks are tracked privately, outside this repo. This repo is public: commits, PRs, and code comments name no private plans, people, or companies.
