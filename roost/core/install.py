@@ -190,6 +190,8 @@ def setup(only=None):
         return setup_textual()
     if only == "areas":
         return areadata.setup_areas()
+    if only == "hooks":
+        return areadata.run_setup_hooks()
     ok = lambda m: print(f"  \033[32m✓\033[0m {m}")
     bad = lambda m: print(f"  \033[33m!\033[0m {m}")
     print()
