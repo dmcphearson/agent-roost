@@ -2,7 +2,7 @@
 own git repository holding AGENTS.md, HANDOFF.md, decisions.md, log/, TASKS.md, inbox.md and
 knowledge/. A project has a goal and a definition of done, lives in its area's projects/ with the
 same files (no knowledge/), and moves to archive/ when it closes."""
-import difflib, json, os, re, stat, subprocess, sys, tempfile
+import difflib, json, os, re, stat, subprocess, sys, tempfile, unicodedata
 from datetime import date, datetime, timedelta
 from pathlib import Path, PurePosixPath
 
@@ -258,10 +258,14 @@ def append_only(rel):
 
 
 def blob_lines(repo, ref):
-    """A file's lines at ref ("HEAD:path", or ":path" for the index), read raw: no diff driver,
-    textconv or binary detection in between. Missing → []."""
+    """A file's lines at ref ("HEAD:path", or ":path" for the index) as bytes, split on newlines only
+    and read raw: no diff driver, textconv, decoding or binary detection in between. None if git
+    can't read it."""
     r = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", ref], stdin=subprocess.DEVNULL, capture_output=True)
-    return r.stdout.decode("utf-8", "replace").splitlines() if r.returncode == 0 else []
+    if r.returncode:
+        return None
+    lines = r.stdout.split(b"\n")
+    return lines[:-1] if lines and lines[-1] == b"" else lines
 
 
 def changed_lines(old, new):
@@ -276,29 +280,39 @@ def changed_lines(old, new):
 
 
 def append_only_problems(repo):
-    """(path, message) for each staged change that removes or edits past lines of an append-only file."""
+    """(path, message) for each staged change that removes or edits past lines of an append-only file.
+    Fails closed: a file it can't read raises ValueError."""
     head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"],
                           stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
     raw = subprocess.run(["git", "-C", str(repo), "diff", "--cached", "--no-renames", "--name-status", "-z",
                           "HEAD" if head else EMPTY_TREE], stdin=subprocess.DEVNULL, capture_output=True)
     if raw.returncode:
         raise ValueError(f"git diff failed in {repo}: {raw.stderr.decode(errors='replace').strip()}")
-    fields = raw.stdout.decode("utf-8", "replace").split("\0")
-    old = lambda rel: blob_lines(repo, f"HEAD:{rel}") if head else []
+    fields = [os.fsdecode(f) for f in raw.stdout.split(b"\0")]   # round-trips any path back to git
+
+    def read(ref, required):
+        lines = blob_lines(repo, ref)
+        if lines is None and required:
+            raise ValueError(f"can't read {ref!r} to check it; refusing the commit")
+        return lines or []
+
     out = []
     for status, rel in zip(fields[0::2], fields[1::2]):
         if not rel or not append_only(rel):
             continue
+        shown = rel.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
         if status.startswith("D"):
-            out.append((rel, f"{rel}: deleted, but it is append-only"))
+            out.append((rel, f"{shown}: deleted, but it is append-only"))
             continue
-        removed, _ = changed_lines(old(rel), blob_lines(repo, f":{rel}"))
+        old = read(f"HEAD:{rel}", required=not status.startswith("A")) if head else []
+        removed, _ = changed_lines(old, read(f":{rel}", required=True))
         if PurePosixPath(rel).name == "decisions.md":
             archive = str(PurePosixPath(rel).with_name("decisions-archive.md"))
-            moved = set(changed_lines(old(archive), blob_lines(repo, f":{archive}"))[1])
-            removed = [l for l in removed if not l.startswith("Status:") and l not in moved]
+            old_archive = read(f"HEAD:{archive}", required=False) if head else []
+            moved = set(changed_lines(old_archive, read(f":{archive}", required=False))[1])
+            removed = [l for l in removed if not l.startswith(b"Status:") and l not in moved]
         if removed:
-            out.append((rel, f"{rel}: {len(removed)} existing line(s) changed or removed, but it is append-only; add new lines instead"))
+            out.append((rel, f"{shown}: {len(removed)} existing line(s) changed or removed, but it is append-only; add new lines instead"))
     return out
 
 
@@ -397,7 +411,7 @@ def append_log(folder, text, refs, who, now=None):
 def check_log_field(what, value):
     """One field of a log line: no line breaks or other control characters, and no " | " separator,
     so a value can't forge or split an entry."""
-    if any(ord(c) < 32 or ord(c) == 127 for c in value) or " | " in value:
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in value) or " | " in value:
         raise ValueError(f"the log {what} {value!r} has a line break, a control character or \" | \"")
 
 
