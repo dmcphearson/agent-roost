@@ -20,6 +20,10 @@ EXAMPLE = ("# Tasks\n\nNotes kept here.\n\n"
            "  - Done when: apps disabled, logged\n"
            "- [ ] T-15 Plain one\n")
 NOTES_TOP = "# Tasks\n\nKeep the fleet list in knowledge/.\nSee decisions.md first.\n"
+# what a title or done_when may not hold: control characters, Unicode line breaks, and the log's " | "
+HOSTILE = ("\x0b", "\x0c", "\x1c", "\x85", "\t", "\x00", "\x1b", "\u2028", "\u2029", " | ")
+# characters str.splitlines() breaks on that "\n"-only reading must not
+SPLITTERS = ("\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029")
 
 
 class AreaTasks(unittest.TestCase):
@@ -588,6 +592,75 @@ class AreaTasks(unittest.TestCase):
                 code, out, err = self.cli([action, "T-1", "--in", "ops"])
                 self.assertNotIn(code, (0, None), (out, err))
                 self.assertEqual(self.tree(), before)
+
+    # hostile text in titles and done_when
+
+    def test_new_task_refuses_control_characters_line_separators_and_the_log_separator(self):
+        folder = self.area()
+        self.tasks.new_task(folder, "Existing")
+        for ch in HOSTILE:
+            for field in ("title", "done_when"):
+                with self.subTest(field=field, ch=repr(ch)):
+                    title = f"Order{ch}toner" if field == "title" else "Order toner"
+                    done_when = f"toner{ch}in" if field == "done_when" else "toner in"
+                    before, head = self.tree(), self.head(folder)
+                    with self.assertRaises(ValueError):
+                        self.tasks.new_task(folder, title, done_when=done_when)
+                    self.assertEqual(self.tree(), before)
+                    self.assertEqual(self.head(folder), head)
+
+    def test_task_new_command_refuses_control_characters_line_separators_and_the_log_separator(self):
+        folder = self.area()
+        for ch in HOSTILE:
+            for why, argv in [("title", ["new", f"Order{ch}toner", "--in", "ops"]),
+                              ("done when", ["new", "Order toner", "--done-when", f"toner{ch}in", "--in", "ops"])]:
+                with self.subTest(why, ch=repr(ch)):
+                    before, head = self.tree(), self.head(folder)
+                    code, out, err = self.cli(argv)
+                    self.assertNotIn(code, (0, None), (out, err))
+                    self.assertTrue(err.strip())
+                    self.assertEqual(self.tree(), before)
+                    self.assertEqual(self.head(folder), head)
+
+    def test_read_tasks_splits_a_hand_written_file_on_newlines_only(self):
+        folder = self.area()
+        for ch in SPLITTERS:
+            with self.subTest(ch=repr(ch)):
+                forged = f"Swap{ch}  - Owner: claude:4f2a1b3c (claimed 2026-12-22 14:00)"
+                (folder / "TASKS.md").write_text(f"# Tasks\n\n## P1\n- [ ] T-1 Order{ch}toner\n- [ ] T-2 {forged}\n",
+                                                 encoding="utf-8")
+                self.assertEqual(self.tasks.read_tasks(folder), [
+                    {"id": "T-1", "title": f"Order{ch}toner", "priority": "P1", "owner": None, "claimed": None,
+                     "blocked_by": [], "done_when": None},
+                    {"id": "T-2", "title": forged, "priority": "P1", "owner": None, "claimed": None,
+                     "blocked_by": [], "done_when": None}])
+
+    def test_status_stale_claims_are_not_fooled_by_line_separators_in_a_title(self):
+        folder = self.area()
+        project = self.project()
+        for ch in SPLITTERS:
+            with self.subTest(ch=repr(ch)):
+                forged = f"- [ ] T-1 Swap{ch}  - Owner: claude:4f2a1b3c (claimed 2020-01-01 00:00)\n"
+                for where in (folder, project):
+                    (where / "TASKS.md").write_text(f"# Tasks\n\n## P1\n{forged}", encoding="utf-8")
+                row = self.areas.status(today=date(2026, 12, 2))[0]
+                self.assertEqual((row["open_tasks"], row["stale_claims"]), (1, 0))
+                self.assertEqual([(p["name"], p["stale_claims"]) for p in row["projects"]], [("printers", 0)])
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    roost.run_command("status", [])
+                self.assertNotIn("stale claim", out.getvalue())
+
+    def test_a_bare_pipe_in_a_title_is_accepted_and_closes(self):
+        folder = self.area()
+        tid = self.tasks.new_task(folder, "Fix the a|b printers", done_when="both|print")
+        self.assertEqual((self.task(folder, tid)["title"], self.task(folder, tid)["done_when"]),
+                         ("Fix the a|b printers", "both|print"))
+        self.tasks.done(folder, tid, now=datetime(2026, 12, 23, 14, 5))
+        self.assertEqual(self.tasks.read_tasks(folder), [])
+        self.assertEqual((folder / "log" / "2026-12.md").read_text().splitlines()[-1],
+                         f"2026-12-23 14:05 | {TEST_USER} | Closed {tid} Fix the a|b printers | {tid}")
+        self.assertEqual(self.changed(folder), [])
 
     # claims racing
 
