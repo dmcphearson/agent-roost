@@ -2,7 +2,7 @@
 own git repository holding AGENTS.md, HANDOFF.md, decisions.md, log/, TASKS.md, inbox.md and
 knowledge/. A project has a goal and a definition of done, lives in its area's projects/ with the
 same files (no knowledge/), and moves to archive/ when it closes."""
-import json, os, re, stat, subprocess, sys, tempfile
+import difflib, json, os, re, stat, subprocess, sys, tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path, PurePosixPath
 
@@ -257,32 +257,54 @@ def append_only(rel):
     return p.name == "decisions.md" or (p.suffix == ".md" and "log" in p.parts[:-1])
 
 
-def staged_lines(repo, base, rel, sign):
-    """The lines a staged file adds (sign "+") or removes ("-") against base."""
-    out = git(repo, "diff", "--cached", "--no-renames", "--no-color", "-U0", base, "--", rel)
-    return [l[1:] for l in out.splitlines() if l.startswith(sign) and not l.startswith(sign * 3)]
+def blob_lines(repo, ref):
+    """A file's lines at ref ("HEAD:path", or ":path" for the index), read raw: no diff driver,
+    textconv or binary detection in between. Missing → []."""
+    r = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", ref], stdin=subprocess.DEVNULL, capture_output=True)
+    return r.stdout.decode("utf-8", "replace").splitlines() if r.returncode == 0 else []
+
+
+def changed_lines(old, new):
+    """(lines of old that new removed or replaced, lines new added), matched line by line."""
+    removed, added = [], []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if op in ("delete", "replace"):
+            removed += old[i1:i2]
+        if op in ("insert", "replace"):
+            added += new[j1:j2]
+    return removed, added
+
+
+def append_only_problems(repo):
+    """(path, message) for each staged change that removes or edits past lines of an append-only file."""
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"],
+                          stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+    raw = subprocess.run(["git", "-C", str(repo), "diff", "--cached", "--no-renames", "--name-status", "-z",
+                          "HEAD" if head else EMPTY_TREE], stdin=subprocess.DEVNULL, capture_output=True)
+    if raw.returncode:
+        raise ValueError(f"git diff failed in {repo}: {raw.stderr.decode(errors='replace').strip()}")
+    fields = raw.stdout.decode("utf-8", "replace").split("\0")
+    old = lambda rel: blob_lines(repo, f"HEAD:{rel}") if head else []
+    out = []
+    for status, rel in zip(fields[0::2], fields[1::2]):
+        if not rel or not append_only(rel):
+            continue
+        if status.startswith("D"):
+            out.append((rel, f"{rel}: deleted, but it is append-only"))
+            continue
+        removed, _ = changed_lines(old(rel), blob_lines(repo, f":{rel}"))
+        if PurePosixPath(rel).name == "decisions.md":
+            archive = str(PurePosixPath(rel).with_name("decisions-archive.md"))
+            moved = set(changed_lines(old(archive), blob_lines(repo, f":{archive}"))[1])
+            removed = [l for l in removed if not l.startswith("Status:") and l not in moved]
+        if removed:
+            out.append((rel, f"{rel}: {len(removed)} existing line(s) changed or removed, but it is append-only; add new lines instead"))
+    return out
 
 
 def append_only_violations(repo):
     """What the staged changes do to append-only files, as messages; empty when they only append."""
-    base = "HEAD" if subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"],
-                                    stdin=subprocess.DEVNULL, capture_output=True).returncode == 0 else EMPTY_TREE
-    changes = [l.split("\t", 1) for l in git(repo, "diff", "--cached", "--no-renames", "--name-status", base).splitlines() if "\t" in l]
-    out = []
-    for status, rel in changes:
-        if not append_only(rel):
-            continue
-        if status.startswith("D"):
-            out.append(f"{rel}: deleted, but it is append-only")
-            continue
-        removed = staged_lines(repo, base, rel, "-")
-        if PurePosixPath(rel).name == "decisions.md":
-            archive = str(PurePosixPath(rel).with_name("decisions-archive.md"))
-            moved = set(staged_lines(repo, base, archive, "+"))
-            removed = [l for l in removed if not l.startswith("Status:") and l not in moved]
-        if removed:
-            out.append(f"{rel}: {len(removed)} existing line(s) changed or removed, but it is append-only; add new lines instead")
-    return out
+    return [message for _, message in append_only_problems(repo)]
 
 
 def install_pre_commit(repo):
@@ -320,7 +342,7 @@ def commit_edit(path, agent, session):
 
 
 def append_only_violations_for(area, rel):
-    return [v for v in append_only_violations(area) if v.startswith(f"{rel}:")]
+    return [message for path, message in append_only_problems(area) if path == rel]
 
 
 def hook_flags(parser):
@@ -357,8 +379,10 @@ def hook_command(args):
 
 def append_log(folder, text, refs, who, now=None):
     """Add one line to the folder's log for this month; returns the file. Doesn't commit."""
-    if "\n" in text or "\r" in text or not text.strip():
-        raise ValueError("a log line is one line of text")
+    if not text.strip():
+        raise ValueError("a log line needs text")
+    for what, value in [("text", text), ("who", who)] + [("ref", r) for r in refs]:
+        check_log_field(what, value)
     now = now or datetime.now()
     path = Path(folder) / "log" / f"{now:%Y-%m}.md"
     path.parent.mkdir(exist_ok=True)
@@ -368,6 +392,13 @@ def append_log(folder, text, refs, who, now=None):
     with open(path, "a") as fh:
         fh.write(line + "\n")
     return path
+
+
+def check_log_field(what, value):
+    """One field of a log line: no line breaks or other control characters, and no " | " separator,
+    so a value can't forge or split an entry."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in value) or " | " in value:
+        raise ValueError(f"the log {what} {value!r} has a line break, a control character or \" | \"")
 
 
 def log_who():
