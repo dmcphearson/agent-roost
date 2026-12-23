@@ -38,6 +38,7 @@ from roost.core import wren
 from roost.core import projectdata
 from roost.core import sessiondata
 from roost.core import install
+from roost.core import areadata
 from roost.core import terminals
 
 
@@ -55,14 +56,18 @@ def plain(sessions, query):
 Command = namedtuple("Command", "help flags run")
 COMMANDS = {
     "setup": Command("check prerequisites, choose the terminal and Projects folder, and install the plugin",
-                     lambda p: p.add_argument("step", nargs="?", choices=["plugin", "textual"],
+                     lambda p: p.add_argument("step", nargs="?", choices=["plugin", "textual", "areas"],
                                               help="plugin: only install and register roost's Claude Code plugin; "
-                                                   "textual: only install Textual, which draws the screens, in ~/.roost/venv"),
+                                                   "textual: only install Textual, which draws the screens, in ~/.roost/venv; "
+                                                   "areas: choose the default agent and create the general area"),
                      lambda args: install.setup(args.step)),
     "update": Command("install the latest release (Homebrew: brew upgrade roost)",
                       lambda p: None, lambda args: install.self_update()),
-    "project": Command("projects: new <id> [--description \"…\"] · brief <id> · list · status <id> · description <id>",
-                       project_flags, lambda args: project_command(args)),
+    "area": Command("areas: new <name>", areadata.area_flags, areadata.area_command),
+    "project": Command("projects: new <area>/<project> --goal \"…\" --done-when \"…\" · brief <id> · list · status <id> · description <id>",
+                       project_flags, lambda args: areadata.project_new_command(args) if args.action == "new" else project_command(args)),
+    "status": Command("areas and their projects: open tasks, reviews due, projects ready to close",
+                      lambda p: None, lambda args: areadata.print_status()),
     "task": Command("tasks: new <project> \"title\" · list <project> · show <id> · claim <id> · note <id> · status <id>",
                     task_flags, task_command),
     "handoff": Command("write this Session's Handoff in its project, from a summary on stdin (/wrap-up runs it)",
