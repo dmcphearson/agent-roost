@@ -14,6 +14,8 @@ GENERAL = "general"
 REVIEW_EVERY = 7          # days between an area's reviews, unless its AGENTS.md says otherwise
 AGENTS = ("claude", "vibe", "ask")
 FALLBACK_AUTHOR = ("Agent Roost", "roost@localhost")   # when git has no identity of its own
+STALE_HOURS = 12          # a task claim this old with no refresh can be taken over
+CLAIMED = re.compile(r"  - Owner: .* \(claimed (\d{4}-\d{2}-\d{2} \d{2}:\d{2})\)")
 
 RULES = """\
 - Read HANDOFF.md first: it says where things stand.
@@ -132,6 +134,17 @@ def open_tasks(folder):
     return sum(1 for line in lines if line.startswith("- [ ] "))
 
 
+def stale_claims(folder, now=None):
+    """Claims in the folder's TASKS.md older than STALE_HOURS."""
+    now = now or datetime.now()
+    try:
+        lines = (folder / "TASKS.md").read_text().splitlines()
+    except FileNotFoundError:
+        return 0
+    stamps = [datetime.strptime(m[1], "%Y-%m-%d %H:%M") for m in map(CLAIMED.fullmatch, lines) if m]
+    return sum(1 for t in stamps if now - t >= timedelta(hours=STALE_HOURS))
+
+
 def read_meta(folder):
     try:
         return frontmatter((folder / "AGENTS.md").read_text())
@@ -163,9 +176,10 @@ def status(today=None):
         projects = []
         for p in subfolders(area / "projects"):
             st = str(read_meta(p).get("status") or "")
-            projects.append({"name": p.name, "status": st, "open_tasks": open_tasks(p), "ready_to_close": st == "done"})
+            projects.append({"name": p.name, "status": st, "open_tasks": open_tasks(p), "ready_to_close": st == "done",
+                             "stale_claims": stale_claims(p)})
         rows.append({"name": area.name, "open_tasks": open_tasks(area), "review_due": review_due(read_meta(area), today),
-                     "projects": projects})
+                     "stale_claims": stale_claims(area), "projects": projects})
     return rows
 
 
@@ -178,11 +192,17 @@ def print_status():
         return 0
     width = max([len(a["name"]) for a in rows] + [len(p["name"]) + 2 for a in rows for p in a["projects"]])
     for a in rows:
-        print(f"{a['name'].ljust(width)}  {a['open_tasks']:>3} open" + ("   review due" if a["review_due"] else ""))
+        print(f"{a['name'].ljust(width)}  {a['open_tasks']:>3} open" + ("   review due" if a["review_due"] else "")
+              + stale_note(a))
         for p in a["projects"]:
             print(f"{('  ' + p['name']).ljust(width)}  {p['open_tasks']:>3} open   {p['status'] or '—'}"
-                  + (", ready to close" if p["ready_to_close"] else ""))
+                  + (", ready to close" if p["ready_to_close"] else "") + stale_note(p))
     return 0
+
+
+def stale_note(row):
+    n = row["stale_claims"]
+    return f"   {n} stale claim{'s' if n != 1 else ''}" if n else ""
 
 
 def area_flags(parser):
