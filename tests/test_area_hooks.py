@@ -269,6 +269,64 @@ class AreaHooks(unittest.TestCase):
         self.stage(repo)
         self.assertEqual(self.violations(repo), [])
 
+    # bytes, not decoded text
+
+    def raw_git(self, repo, *args, input=b""):
+        r = subprocess.run(["git", "-C", str(repo), *args], input=input, capture_output=True)
+        self.assertEqual(r.returncode, 0, (args, r.stderr))
+        return r.stdout
+
+    def test_editing_a_past_line_with_invalid_utf8_is_a_violation(self):
+        seed = b"# Log 2026-12\n\n2026-12-01 09:00 | pat | \xff old\n2026-12-02 10:30 | pat | kept\n"
+        for rel in ("log/2026-12.md", "decisions.md"):
+            with self.subTest(rel=rel):
+                repo = self.plain_repo({"HANDOFF.md": "# Handoff\n"})
+                (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+                (repo / rel).write_bytes(seed)
+                self.git(repo, "add", "-A")
+                self.git(repo, *TEST_IDENTITY, "commit", "-q", "--no-verify", "-m", "binary-ish seed")
+                (repo / rel).write_bytes(seed.replace(b"\xff old", b"\xfe old"))
+                self.stage(repo)
+                self.assert_names(self.violations(repo), rel)
+
+    def test_only_newline_ends_a_line_when_comparing(self):
+        # Each old line holds a character str.splitlines() treats as a line break. Rearranging or splitting
+        # it keeps the same pieces but removes the original line, so it must be caught.
+        for sep in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\r"):
+            old = f"2026-12-01 09:00 | pat | paid{sep}2026-12-01 09:05 | pat | refunded"
+            for how, new in [("reordered", f"2026-12-01 09:05 | pat | refunded{sep}2026-12-01 09:00 | pat | paid"),
+                             ("split onto two lines", "2026-12-01 09:00 | pat | paid\n2026-12-01 09:05 | pat | refunded")]:
+                for rel in ("log/2026-12.md", "decisions.md"):
+                    with self.subTest(sep=repr(sep), how=how, rel=rel):
+                        seed = f"# Log 2026-12\n\n{old}\nkept\n".encode()
+                        repo = self.plain_repo({"HANDOFF.md": "# Handoff\n"})
+                        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+                        (repo / rel).write_bytes(seed)
+                        self.git(repo, "add", "-A")
+                        self.git(repo, *TEST_IDENTITY, "commit", "-q", "--no-verify", "-m", "seed")
+                        (repo / rel).write_bytes(seed.replace(old.encode(), new.encode()))
+                        self.stage(repo)
+                        self.assert_names(self.violations(repo), rel)
+
+    def test_a_staged_append_only_file_with_a_non_utf8_path_never_passes_silently(self):
+        # Built in the index directly, so no filesystem has to accept the name.
+        repo = self.plain_repo({"HANDOFF.md": "# Handoff\n"})
+        path = b"log/\xff.md"
+        old = self.raw_git(repo, "hash-object", "-w", "--stdin", input=LOG_SEED.encode()).strip()
+        self.raw_git(repo, "update-index", "--index-info", input=b"100644 " + old + b"\t" + path + b"\n")
+        self.git(repo, *TEST_IDENTITY, "commit", "-q", "--no-verify", "-m", "odd name")
+        new = self.raw_git(repo, "hash-object", "-w", "--stdin",
+                           input=LOG_SEED.replace("Ordered toner", "Ordered paper").encode()).strip()
+        self.raw_git(repo, "update-index", "--index-info", input=b"100644 " + new + b"\t" + path + b"\n")
+        staged = self.raw_git(repo, "diff", "--cached", "--name-only", "-z")
+        self.assertEqual(staged, path + b"\0")  # the edit is staged
+        try:
+            got = self.areas.append_only_violations(repo)
+        except ValueError:
+            return
+        self.assertIsInstance(got, list)
+        self.assertNotEqual(got, [])
+
     # the two exceptions
 
     def test_rewriting_a_status_line_in_decisions_is_allowed(self):
@@ -526,6 +584,20 @@ class AreaHooks(unittest.TestCase):
                         self.areas.append_log(folder, "Fine text", refs, who, now=datetime(2026, 12, 23, 9, 7))
                     self.assertEqual(self.tree(), before)
 
+    def test_append_log_refuses_unicode_line_separators_in_text_ref_or_who(self):
+        folder = self.area()
+        for ch in ("\u2028", "\u2029", "\x85"):
+            for field in ("text", "ref", "who"):
+                with self.subTest(field=field, ch=repr(ch)):
+                    value = f"before{ch}after"
+                    text = value if field == "text" else "Fine text"
+                    refs = [value] if field == "ref" else ["TASK-1"]
+                    who = value if field == "who" else "pat"
+                    before = self.tree()
+                    with self.assertRaises(ValueError):
+                        self.areas.append_log(folder, text, refs, who, now=datetime(2026, 12, 23, 9, 7))
+                    self.assertEqual(self.tree(), before)
+
     def test_append_log_accepts_ordinary_refs_and_who(self):
         folder = self.area()
         self.areas.append_log(folder, "Fine", ["https://example.com/a|b", "TASK-1"], "Pat Example",
@@ -670,6 +742,27 @@ class AreaHooks(unittest.TestCase):
                     os.environ.clear()
                     os.environ.update(saved)
                     roost.CONFIG.unlink(missing_ok=True)
+
+    def test_log_command_refuses_unicode_line_separators_and_writes_nothing(self):
+        folder = self.areas.new_area("ops")
+        for ch in ("\u2028", "\u2029", "\x85"):
+            cases = [("text", [f"one{ch}two", "--in", "ops"], {}),
+                     ("ref", ["Fine text", "--in", "ops", "--ref", f"a{ch}b"], {}),
+                     ("ROOST_SESSION", ["Fine text", "--in", "ops"], {"ROOST_SESSION": f"ops-1{ch}forged"})]
+            for why, argv, env in cases:
+                with self.subTest(why, ch=repr(ch)):
+                    saved = dict(os.environ)
+                    os.environ.update(env)
+                    try:
+                        before, head = self.tree(), self.head(folder)
+                        code, out, err = self.cli("log", argv)
+                        self.assertEqual(code, 1, (out, err))
+                        self.assertTrue(err.strip())
+                        self.assertEqual(self.tree(), before)
+                        self.assertEqual(self.head(folder), head)
+                    finally:
+                        os.environ.clear()
+                        os.environ.update(saved)
 
     # roost setup hooks
 
