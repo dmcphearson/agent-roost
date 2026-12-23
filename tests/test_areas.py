@@ -1,7 +1,7 @@
 from support import *  # noqa: F401,F403 (the shared namespace, helpers, and fixtures)
 from support import own_tests  # noqa: F401
 import subprocess
-from datetime import date
+from datetime import date, datetime, timedelta
 
 load_tests = own_tests(__name__)
 
@@ -88,9 +88,9 @@ class Areas(unittest.TestCase):
 
     # the module and where areas live
 
-    def test_areadata_comes_after_taskdata_in_modules(self):
+    def test_taskdata_comes_after_areadata_in_modules(self):
         self.assertIn("core.areadata", package.MODULES)
-        self.assertGreater(package.MODULES.index("core.areadata"), package.MODULES.index("core.taskdata"))
+        self.assertGreater(package.MODULES.index("core.taskdata"), package.MODULES.index("core.areadata"))
 
     def test_areas_live_in_roost_home(self):
         self.assertEqual(self.areas.areas_dir(), self.home / ".roost" / "areas")
@@ -266,11 +266,48 @@ class Areas(unittest.TestCase):
         got = self.areas.status(today=date(2026, 12, 2))
         self.assertEqual([a["name"] for a in got], ["general", "ops"])
         general, ops_row = got
-        self.assertEqual(general, {"name": "general", "open_tasks": 2, "review_due": False, "projects": []})
+        self.assertEqual(general, {"name": "general", "open_tasks": 2, "review_due": False, "stale_claims": 0,
+                                   "projects": []})
         self.assertFalse(ops_row["review_due"])
         self.assertEqual(ops_row["projects"],
-                         [{"name": "alpha", "status": "active", "open_tasks": 1, "ready_to_close": False},
-                          {"name": "beta", "status": "done", "open_tasks": 0, "ready_to_close": True}])
+                         [{"name": "alpha", "status": "active", "open_tasks": 1, "ready_to_close": False,
+                           "stale_claims": 0},
+                          {"name": "beta", "status": "done", "open_tasks": 0, "ready_to_close": True,
+                           "stale_claims": 0}])
+
+    def claimed_tasks(self, *ages):
+        """A TASKS.md with one task per age in hours: owned, claimed that long ago (None: not owned)."""
+        now = datetime.now()
+        text = "# Tasks\n\n## P1\n"
+        for n, age in enumerate(ages, 1):
+            text += f"- [ ] T-{n} Task {n}\n"
+            if age is not None:
+                text += f"  - Owner: claude:4f2a1b3c (claimed {now - timedelta(hours=age):%Y-%m-%d %H:%M})\n"
+        return text
+
+    def test_status_counts_claims_older_than_twelve_hours(self):
+        ops = self.areas.new_area("ops", today=date(2026, 12, 1))
+        printers = self.areas.new_project("ops", "printers", "P.", "P done.")
+        self.areas.new_project("ops", "quiet", "Q.", "Q done.")
+        self.write_tasks(ops, self.claimed_tasks(13, 30, 1, None))
+        self.write_tasks(printers, self.claimed_tasks(1, 24))
+        row = self.areas.status(today=date(2026, 12, 2))[0]
+        self.assertEqual((row["open_tasks"], row.get("stale_claims")), (4, 2))
+        self.assertEqual([(p["name"], p.get("stale_claims")) for p in row["projects"]], [("printers", 1), ("quiet", 0)])
+
+    def test_status_command_shows_stale_claims_only_when_there_are_some(self):
+        ops = self.areas.new_area("ops")
+        self.areas.new_area("general")
+        printers = self.areas.new_project("ops", "printers", "P.", "P done.")
+        self.write_tasks(ops, self.claimed_tasks(13, 30, 1))
+        self.write_tasks(printers, self.claimed_tasks(24))
+        self.write_tasks(self.root() / "general", self.claimed_tasks(1, None))
+        code, out, err = self.cli("status", [])
+        self.assertIn(code, (0, None), err)
+        line = lambda word: next((l for l in out.splitlines() if re.search(rf"\b{word}\b", l)), None)
+        self.assertRegex(line("ops") or "", r"\b2 stale claim", out)
+        self.assertRegex(line("printers") or "", r"\b1 stale claim", out)
+        self.assertNotIn("stale claim", line("general") or "general missing")
 
     def test_status_review_due_from_reviewed_and_review_every(self):
         folder = self.areas.new_area("ops", today=date(2026, 12, 1))
