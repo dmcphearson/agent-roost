@@ -214,6 +214,61 @@ class AreaHooks(unittest.TestCase):
         self.assert_names(got, "log/2026-12.md")
         self.assert_names(got, "projects/x/decisions.md")
 
+    def test_inserting_a_new_decision_at_the_top_is_fine(self):
+        repo = self.plain_repo({"decisions.md": DECISIONS_SEED, "projects/x/decisions.md": DECISIONS_SEED})
+        newest = "## 2026-12-20 Keep a spare fuser\n\nStatus: accepted\n\nFusers fail without warning.\n\n"
+        for rel in ("decisions.md", "projects/x/decisions.md"):
+            self.write(repo, rel, DECISIONS_SEED.replace("## 2026-12-01", newest + "## 2026-12-01"))
+        self.stage(repo)
+        self.assertEqual(self.violations(repo), [])
+
+    # bypasses: lines that look like diff headers, binary attributes, non-ASCII paths
+
+    def test_past_lines_starting_with_dashes_are_still_guarded(self):
+        dashed = LOG_SEED + "-- note from the vendor\n--- divider\n+++ plus line\n"
+        decisions = DECISIONS_SEED + "\n-- aside on leasing\n--- divider\n"
+        cases = [("log/2026-12.md", dashed, "removed '-- ' line", dashed.replace("-- note from the vendor\n", "")),
+                 ("log/2026-12.md", dashed, "edited '--- ' line", dashed.replace("--- divider", "--- moved")),
+                 ("log/2026-12.md", dashed, "removed '+++ ' line", dashed.replace("+++ plus line\n", "")),
+                 ("decisions.md", decisions, "removed '-- ' line", decisions.replace("-- aside on leasing\n", "")),
+                 ("decisions.md", decisions, "edited '--- ' line", decisions.replace("--- divider", "+++ divider")),
+                 ("projects/x/log/2026-12.md", dashed, "removed '--- ' line", dashed.replace("--- divider\n", ""))]
+        for rel, seed, why, text in cases:
+            with self.subTest(rel=rel, why=why):
+                repo = self.plain_repo({rel: seed})
+                self.write(repo, rel, text)
+                self.stage(repo)
+                self.assert_names(self.violations(repo), rel)
+
+    def test_gitattributes_marking_logs_binary_does_not_hide_a_removed_line(self):
+        for attributes in ("log/*.md binary\n", "*.md -diff\n", "* binary\n", "decisions.md binary\n"):
+            for staged_with_it in (False, True):
+                for rel, seed in [("log/2026-12.md", LOG_SEED), ("decisions.md", DECISIONS_SEED)]:
+                    with self.subTest(attributes=attributes, staged_with_it=staged_with_it, rel=rel):
+                        files = {rel: seed}
+                        if not staged_with_it:
+                            files[".gitattributes"] = attributes
+                        repo = self.plain_repo(files)
+                        if staged_with_it:
+                            self.write(repo, ".gitattributes", attributes)
+                        self.write(repo, rel, seed.replace("Ordered toner", "Ordered paper").replace("costs less", "costs more"))
+                        self.stage(repo)
+                        self.assert_names(self.violations(repo), rel)
+
+    def test_non_ascii_log_names_are_checked_and_named(self):
+        for rel in ("log/café.md", "projects/x/log/ünï.md", "knowledge/日誌/log/2026-12.md"):
+            with self.subTest(rel=rel):
+                repo = self.plain_repo({rel: LOG_SEED})
+                self.write(repo, rel, LOG_SEED.replace("Ordered toner", "Ordered paper"))
+                self.stage(repo)
+                self.assert_names(self.violations(repo), rel)
+
+    def test_non_ascii_log_names_may_still_be_appended_to(self):
+        repo = self.plain_repo({"log/café.md": LOG_SEED})
+        self.append(repo, "log/café.md", "2026-12-03 11:00 | pat | Appended\n")
+        self.stage(repo)
+        self.assertEqual(self.violations(repo), [])
+
     # the two exceptions
 
     def test_rewriting_a_status_line_in_decisions_is_allowed(self):
@@ -365,6 +420,22 @@ class AreaHooks(unittest.TestCase):
         for v in expected:
             self.assertIn(v, str(caught.exception))
 
+    def test_commit_edit_refuses_an_edit_to_a_non_ascii_log(self):
+        folder = self.areas.new_area("ops", today=date(2026, 12, 1))
+        self.areas.new_project("ops", "printers", "Replace the printers.", "All floors print.")
+        for rel in ("log/café.md", "projects/printers/log/ünï.md"):
+            with self.subTest(rel=rel):
+                self.seed(folder, {rel: LOG_SEED})
+                before = self.head(folder)
+                changed = LOG_SEED.replace("Ordered toner", "Ordered paper")
+                self.write(folder, rel, changed)
+                with self.assertRaises(ValueError) as caught:
+                    self.areas.commit_edit(str(folder / rel), "claude", "s1")
+                self.assertIn(rel, str(caught.exception))
+                self.assertEqual(self.head(folder), before)
+                self.assertEqual((folder / rel).read_text(), changed)
+                self.git(folder, "checkout", "--", rel)
+
     # roost hook commit <agent>
 
     def hook_input(self, path, key="file_path", tool="Edit"):
@@ -442,6 +513,25 @@ class AreaHooks(unittest.TestCase):
         self.assertEqual(Path(path), folder / "log" / "2026-11.md")
         self.assertEqual(Path(path).read_text(), "# Log 2026-11\n\n2026-11-30 23:59 | pat | Late entry\n")
         self.assertEqual((folder / "log/2026-12.md").read_text(), LOG_SEED)
+
+    def test_append_log_refuses_a_ref_or_who_that_would_break_the_line(self):
+        folder = self.area()
+        bad = ["two\nlines", "carriage\rreturn", "escape\x1b[31m", "tab\there", "bell\x07", "a | b", "nul\x00"]
+        for value in bad:
+            for field in ("ref", "who"):
+                with self.subTest(field=field, value=value):
+                    before = self.tree()
+                    refs, who = ([value], "pat") if field == "ref" else (["TASK-1"], value)
+                    with self.assertRaises(ValueError):
+                        self.areas.append_log(folder, "Fine text", refs, who, now=datetime(2026, 12, 23, 9, 7))
+                    self.assertEqual(self.tree(), before)
+
+    def test_append_log_accepts_ordinary_refs_and_who(self):
+        folder = self.area()
+        self.areas.append_log(folder, "Fine", ["https://example.com/a|b", "TASK-1"], "Pat Example",
+                              now=datetime(2026, 12, 23, 9, 7))
+        self.assertEqual((folder / "log/2026-12.md").read_text().splitlines()[-1],
+                         "2026-12-23 09:07 | Pat Example | Fine | https://example.com/a|b, TASK-1")
 
     # roost log
 
@@ -550,6 +640,36 @@ class AreaHooks(unittest.TestCase):
                 self.assertTrue(err.strip())
                 self.assertEqual(self.tree(), before)
                 self.assertEqual(self.head(self.root() / "ops"), head)
+
+    def test_log_command_refuses_a_bad_ref_or_who_and_writes_nothing(self):
+        folder = self.areas.new_area("ops")
+        cases = [("ref with newline", ["--ref", "a\nb"], {}),
+                 ("ref with carriage return", ["--ref", "a\rb"], {}),
+                 ("ref with escape", ["--ref", "a\x1b[2Jb"], {}),
+                 ("ref with separator", ["--ref", "a | b"], {}),
+                 ("ROOST_SESSION with newline", [], {"ROOST_SESSION": "ops-1\n2026-01-01 00:00 | forged | entry"}),
+                 ("ROOST_SESSION with separator", [], {"ROOST_SESSION": "ops-1 | forged"}),
+                 ("ROOST_SESSION with escape", [], {"ROOST_SESSION": "ops\x1b[31m"}),
+                 ("USER with separator", [], {"USER": "pat | forged"}),
+                 ("log_name with newline", [], {"log_name": "Pat\nExample"})]
+        for why, extra, env in cases:
+            with self.subTest(why):
+                saved = dict(os.environ)
+                if "log_name" in env:
+                    roost.CONFIG.write_text(json.dumps({"log_name": env["log_name"]}))
+                else:
+                    os.environ.update(env)
+                try:
+                    before, head = self.tree(), self.head(folder)
+                    code, out, err = self.cli("log", ["Fine text", "--in", "ops", *extra])
+                    self.assertEqual(code, 1, (out, err))
+                    self.assertTrue(err.strip())
+                    self.assertEqual(self.tree(), before)
+                    self.assertEqual(self.head(folder), head)
+                finally:
+                    os.environ.clear()
+                    os.environ.update(saved)
+                    roost.CONFIG.unlink(missing_ok=True)
 
     # roost setup hooks
 
