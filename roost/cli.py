@@ -56,16 +56,21 @@ def plain(sessions, query):
 Command = namedtuple("Command", "help flags run")
 COMMANDS = {
     "setup": Command("check prerequisites, choose the terminal and Projects folder, and install the plugin",
-                     lambda p: p.add_argument("step", nargs="?", choices=["plugin", "textual", "areas"],
+                     lambda p: p.add_argument("step", nargs="?", choices=["plugin", "textual", "areas", "hooks"],
                                               help="plugin: only install and register roost's Claude Code plugin; "
                                                    "textual: only install Textual, which draws the screens, in ~/.roost/venv; "
-                                                   "areas: choose the default agent and create the general area"),
+                                                   "areas: choose the default agent and create the general area; "
+                                                   "hooks: register the commit hook with Claude Code and Vibe"),
                      lambda args: install.setup(args.step)),
     "update": Command("install the latest release (Homebrew: brew upgrade roost)",
                       lambda p: None, lambda args: install.self_update()),
     "area": Command("areas: new <name>", areadata.area_flags, areadata.area_command),
     "project": Command("projects: new <area>/<project> --goal \"…\" --done-when \"…\" · brief <id> · list · status <id> · description <id>",
                        project_flags, lambda args: areadata.project_new_command(args) if args.action == "new" else project_command(args)),
+    "log": Command("add a line to an area's or project's log for this month: log \"what happened\" [--ref …] [--in area[/project]]",
+                   areadata.log_flags, areadata.log_command),
+    "hook": Command("what roost's hooks run: hook pre-commit (git) · hook commit <agent> (Claude Code, Vibe)",
+                    areadata.hook_flags, areadata.hook_command),
     "status": Command("areas and their projects: open tasks, reviews due, projects ready to close",
                       lambda p: None, lambda args: areadata.print_status()),
     "task": Command("tasks: new <project> \"title\" · list <project> · show <id> · claim <id> · note <id> · status <id>",

@@ -2,8 +2,9 @@
 own git repository holding AGENTS.md, HANDOFF.md, decisions.md, log/, TASKS.md, inbox.md and
 knowledge/. A project has a goal and a definition of done, lives in its area's projects/ with the
 same files (no knowledge/), and moves to archive/ when it closes."""
-import re, subprocess, sys
-from datetime import date, timedelta
+import json, os, re, stat, subprocess, sys, tempfile
+from datetime import date, datetime, timedelta
+from pathlib import Path, PurePosixPath
 
 from roost.core import config
 from roost.core.mdfiles import frontmatter, yaml_text
@@ -59,14 +60,16 @@ def git(folder, *args):
     return r.stdout
 
 
-def commit(repo, paths, message):
-    """Commit paths in the area's repo, as roost's own author when git has no identity."""
+def commit(repo, paths, message, agent=None, session=None):
+    """Commit just these paths in the area's repo, as roost's own author when git has no identity,
+    with Agent and Session trailers when given. The pre-commit hook still runs."""
     identity = []
     if not git_identity(repo):
         name, email = FALLBACK_AUTHOR
         identity = ["-c", f"user.name={name}", "-c", f"user.email={email}"]
+    trailers = ["-m", f"Agent: {agent}\nSession: {session}"] if agent else []
     git(repo, "add", "--", *paths)
-    git(repo, *identity, "commit", "-q", "-m", message)
+    git(repo, *identity, "commit", "-q", "-m", message, *trailers, "--", *paths)
 
 
 def git_identity(repo):
@@ -86,6 +89,7 @@ def new_area(name, today=None):
     scaffold(folder, {"AGENTS.md": agents_md(meta, name, intro), **SHARED}, ("log", "knowledge", "projects", "archive"))
     git(folder, "init", "-q")
     commit(folder, ["."], f"Create area {name}")
+    install_pre_commit(folder)
     return folder
 
 
@@ -221,4 +225,267 @@ def setup_areas():
     config.save_config(default_agent=answer)
     print(f"  \033[32m✓\033[0m Default agent: {answer}")
     print(f"  \033[32m✓\033[0m Catch-all area: {ensure_general()}")
+    return run_setup_hooks()
+
+
+def run_setup_hooks():
+    try:
+        script = setup_hooks()
+    except ValueError as e:
+        print(f"  \033[33m!\033[0m Hooks not set up: {e}")
+        return 1
+    print(f"  \033[32m✓\033[0m Commit hook {script}, registered with Claude Code and Vibe")
     return 0
+
+
+# ---------- append-only files and the commit hooks ----------
+# decisions.md and every .md file in a log/ folder only grow. The one edit allowed to a decision is
+# its Status: line, and review may move superseded entries to decisions-archive.md beside it.
+
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+LAUNCHER = Path(__file__).resolve().parents[2] / "bin" / "roost"   # the roost these hooks were set up by
+PRE_COMMIT = """#!/bin/sh
+# Agent Roost: decisions.md and log/ files are append-only. Runs: roost hook pre-commit
+ROOST="{launcher}"
+[ -x "$ROOST" ] || ROOST=roost
+exec "$ROOST" hook pre-commit
+"""
+
+
+def append_only(rel):
+    p = PurePosixPath(rel)
+    return p.name == "decisions.md" or (p.suffix == ".md" and "log" in p.parts[:-1])
+
+
+def staged_lines(repo, base, rel, sign):
+    """The lines a staged file adds (sign "+") or removes ("-") against base."""
+    out = git(repo, "diff", "--cached", "--no-renames", "--no-color", "-U0", base, "--", rel)
+    return [l[1:] for l in out.splitlines() if l.startswith(sign) and not l.startswith(sign * 3)]
+
+
+def append_only_violations(repo):
+    """What the staged changes do to append-only files, as messages; empty when they only append."""
+    base = "HEAD" if subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"],
+                                    stdin=subprocess.DEVNULL, capture_output=True).returncode == 0 else EMPTY_TREE
+    changes = [l.split("\t", 1) for l in git(repo, "diff", "--cached", "--no-renames", "--name-status", base).splitlines() if "\t" in l]
+    out = []
+    for status, rel in changes:
+        if not append_only(rel):
+            continue
+        if status.startswith("D"):
+            out.append(f"{rel}: deleted, but it is append-only")
+            continue
+        removed = staged_lines(repo, base, rel, "-")
+        if PurePosixPath(rel).name == "decisions.md":
+            archive = str(PurePosixPath(rel).with_name("decisions-archive.md"))
+            moved = set(staged_lines(repo, base, archive, "+"))
+            removed = [l for l in removed if not l.startswith("Status:") and l not in moved]
+        if removed:
+            out.append(f"{rel}: {len(removed)} existing line(s) changed or removed, but it is append-only; add new lines instead")
+    return out
+
+
+def install_pre_commit(repo):
+    hook = Path(repo) / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(PRE_COMMIT.format(launcher=LAUNCHER))
+    hook.chmod(0o755)
+
+
+def area_of(path):
+    """(area folder, path relative to it) for a path inside an area, else (None, None)."""
+    try:
+        rel = Path(path).resolve().relative_to(areas_dir().resolve())
+    except ValueError:
+        return None, None
+    if len(rel.parts) < 2:
+        return None, None
+    area = areas_dir().resolve() / rel.parts[0]
+    return (area, str(PurePosixPath(*rel.parts[1:]))) if (area / ".git").exists() else (None, None)
+
+
+def commit_edit(path, agent, session):
+    """Commit one edited file inside an area. False when it's outside any area or unchanged; raises
+    ValueError (committing nothing) when the edit breaks an append-only file."""
+    area, rel = area_of(path)
+    if area is None or not git(area, "status", "--porcelain", "--", rel).strip():
+        return False
+    git(area, "add", "--", rel)
+    problems = append_only_violations_for(area, rel)
+    if problems:
+        git(area, "reset", "-q", "--", rel)
+        raise ValueError("; ".join(problems))
+    commit(area, [rel], f"{agent}: {rel}", agent, session)
+    return True
+
+
+def append_only_violations_for(area, rel):
+    return [v for v in append_only_violations(area) if v.startswith(f"{rel}:")]
+
+
+def hook_flags(parser):
+    sub = parser.add_subparsers(dest="action", metavar="<action>", required=True)
+    sub.add_parser("pre-commit", help="refuse staged edits to past lines of decisions.md and log/ (git runs this)")
+    c = sub.add_parser("commit", help="commit an agent's edit inside an area, from hook JSON on stdin")
+    c.add_argument("agent", help="claude or vibe")
+
+
+def hook_command(args):
+    if args.action == "pre-commit":
+        problems = append_only_violations(Path.cwd())
+        for p in problems:
+            print(f"roost: {p}", file=sys.stderr)
+        return 1 if problems else 0
+    try:
+        event = json.loads(sys.stdin.read() or "{}")
+        tool_input = event.get("tool_input") or {}
+        path = tool_input.get("file_path") or tool_input.get("path")
+    except (ValueError, AttributeError):
+        return 0
+    if not path:
+        return 0
+    session = os.environ.get("ROOST_SESSION") or f"{args.agent}:{str(event.get('session_id') or 'unknown')[:8]}"
+    try:
+        commit_edit(path, args.agent, session)
+    except ValueError as e:
+        print(f"roost: not committed: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+# ---------- roost log ----------
+
+def append_log(folder, text, refs, who, now=None):
+    """Add one line to the folder's log for this month; returns the file. Doesn't commit."""
+    if "\n" in text or "\r" in text or not text.strip():
+        raise ValueError("a log line is one line of text")
+    now = now or datetime.now()
+    path = Path(folder) / "log" / f"{now:%Y-%m}.md"
+    path.parent.mkdir(exist_ok=True)
+    if not path.exists():
+        path.write_text(f"# Log {now:%Y-%m}\n\n")
+    line = f"{now:%Y-%m-%d %H:%M} | {who} | {text.strip()}" + (f" | {', '.join(refs)}" if refs else "")
+    with open(path, "a") as fh:
+        fh.write(line + "\n")
+    return path
+
+
+def log_who():
+    if os.environ.get("ROOST_SESSION"):
+        return os.environ["ROOST_SESSION"]
+    if os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        return f"claude:{os.environ['CLAUDE_CODE_SESSION_ID'][:8]}"
+    return config.read_config().get("log_name") or os.environ.get("USER") or "me"
+
+
+def log_target(where):
+    """The area or project folder roost log writes to."""
+    if where:
+        area, _, project = where.partition("/")
+        folder = areas_dir() / area
+        if not NAME.fullmatch(area) or not (folder / "AGENTS.md").is_file():
+            raise ValueError(f"no area {area!r}")
+        if project:
+            folder = folder / "projects" / project
+            if not NAME.fullmatch(project) or not (folder / "AGENTS.md").is_file():
+                raise ValueError(f"no project {where!r}")
+        return folder
+    try:
+        rel = Path.cwd().resolve().relative_to(areas_dir().resolve())
+    except (ValueError, FileNotFoundError):
+        return ensure_general()
+    if not rel.parts:
+        return ensure_general()
+    folder = areas_dir() / rel.parts[0]
+    if len(rel.parts) >= 3 and rel.parts[1] == "projects" and (folder / "projects" / rel.parts[2] / "AGENTS.md").is_file():
+        return folder / "projects" / rel.parts[2]
+    return folder if (folder / "AGENTS.md").is_file() else ensure_general()
+
+
+def log_flags(parser):
+    parser.add_argument("text", help="what happened, one line")
+    parser.add_argument("--ref", action="append", default=[], help="a task, decision, file or link it relates to (repeatable)")
+    parser.add_argument("--in", dest="where", metavar="AREA[/PROJECT]", help="where to log it (default: the folder you're in, else general)")
+
+
+def log_command(args):
+    try:
+        folder = log_target(args.where)
+        who = log_who()
+        path = append_log(folder, args.text, args.ref, who)
+        area, rel = area_of(path)
+        commit(area, [rel], f"{who.split(':')[0]}: log", who.split(":")[0], who)
+    except ValueError as e:
+        print(f"roost log: {e}", file=sys.stderr)
+        return 1
+    print(f"Logged in {path}")
+    return 0
+
+
+# ---------- roost setup hooks ----------
+
+COMMIT_SCRIPT = """#!/bin/sh
+# Agent Roost: commit an agent's edit inside ~/.roost/areas. Usage: roost-commit claude|vibe, hook JSON on stdin.
+# Runs: roost hook commit "$1"
+ROOST="{launcher}"
+[ -x "$ROOST" ] || ROOST=roost
+exec "$ROOST" hook commit "$1"
+"""
+VIBE_BLOCK = """
+[[hooks]]
+name = "roost-commit"
+type = "post_tool"
+match = "re:edit|write_file"
+command = "{command}"
+timeout = 30.0
+description = "Agent Roost: commit edits inside ~/.roost/areas"
+"""
+
+
+def private_replace(path, text):
+    """Replace a settings file in one step, keeping its permissions (owner-only for a new one), since
+    it can hold secrets."""
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o600
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def setup_hooks():
+    """Write ~/.agents/hooks/roost-commit and register it with Claude Code and Vibe, once each."""
+    home = Path.home()   # read now, from $HOME, never fixed at import
+    script = home / ".agents" / "hooks" / "roost-commit"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(COMMIT_SCRIPT.format(launcher=LAUNCHER))
+    script.chmod(0o755)
+
+    settings = home / ".claude" / "settings.json"
+    try:
+        data = json.loads(settings.read_text())
+    except FileNotFoundError:
+        data = {}
+    except ValueError:
+        raise ValueError(f"{settings} isn't valid JSON; fix it, then run roost setup hooks again")
+    command = f"{script} claude"
+    post = data.setdefault("hooks", {}).setdefault("PostToolUse", [])
+    if not any(h.get("command") == command for e in post for h in e.get("hooks", [])):
+        post.append({"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": command}]})
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        private_replace(settings, json.dumps(data, indent=2) + "\n")
+
+    hooks_toml = home / ".vibe" / "hooks.toml"
+    text = hooks_toml.read_text() if hooks_toml.exists() else ""
+    if 'name = "roost-commit"' not in text:
+        hooks_toml.parent.mkdir(parents=True, exist_ok=True)
+        with open(hooks_toml, "a") as fh:
+            fh.write(("\n" if text and not text.endswith("\n") else "") + VIBE_BLOCK.format(command=f"{script} vibe"))
+    return script
