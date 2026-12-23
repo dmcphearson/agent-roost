@@ -11,6 +11,7 @@ from roost.core import wren
 from roost.core import plugin
 from roost.core import github
 from roost.core import terminals
+from roost.core import areadata
 from roost.core import system
 
 
@@ -187,6 +188,8 @@ def setup(only=None):
         return setup_plugin()
     if only == "textual":
         return setup_textual()
+    if only == "areas":
+        return areadata.setup_areas()
     ok = lambda m: print(f"  \033[32m✓\033[0m {m}")
     bad = lambda m: print(f"  \033[33m!\033[0m {m}")
     print()

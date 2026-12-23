@@ -532,23 +532,6 @@ def worked(ts):
     return f"{d:%b} {d.day}, {d.hour % 12 or 12}:{d:%M} {'am' if d.hour < 12 else 'pm'}"
 
 
-def project_new(args):
-    try:
-        if "/" in args.id:
-            if not args.type:
-                raise ValueError(f"a sub-project needs --type: {', '.join(SUB_TYPES)}")
-            folder = create_subproject(args.id, args.type, args.description or "")
-        elif args.type:
-            raise ValueError("--type is for a sub-project (<project>/<slug>); a project has none")
-        else:
-            folder = create_project(args.id, args.description or "")
-    except ValueError as e:
-        print(f"roost project new: {e}", file=sys.stderr)
-        return 1
-    print(f"Created {short(str(folder))}")
-    return 0
-
-
 def find_project(pid):
     """A project's folder, or failing that a Session recap's file, or a note given its path.
     Raises ValueError if none exists."""
@@ -703,17 +686,18 @@ def project_description(args):
 
 
 def project_command(args):
-    return {"new": project_new, "brief": project_brief, "list": project_list, "status": project_status,
+    return {"brief": project_brief, "list": project_list, "status": project_status,
             "description": project_description}[args.action](args)
 
 
 def project_flags(parser):
     sub = parser.add_subparsers(dest="action", metavar="<action>", required=True)
-    new = sub.add_parser("new", help="create a project folder and README", description="Create a project folder and README.")
-    new.add_argument("id", help="the folder name, e.g. printer-rollout; <project>/<slug> makes a sub-project")
-    new.add_argument("--type", help=f"a sub-project's type: {', '.join(SUB_TYPES)}")
-    new.add_argument("--description", help="one sentence saying what the project is (optional)")
-    new.add_argument("--summary", dest="description", help=argparse.SUPPRESS)  # its older name
+    new = sub.add_parser("new", help="create a project in an area", description="Create a project in an area: its folder, "
+                         "AGENTS.md with its goal and definition of done, and a commit in the area's repository.")
+    new.add_argument("id", help="<area>/<project>, e.g. grc/soc2-2026")
+    new.add_argument("--goal", required=True, help="what the project sets out to do")
+    new.add_argument("--done-when", required=True, help="how you'll know it's done")
+    new.add_argument("--repo", help="a code repository the project works in")
     b = sub.add_parser("brief", help="print what a Session needs to catch up (/pickup runs this)",
                        description="Print a project's README and its newest Handoffs, or a Session recap.")
     b.add_argument("id", help="the project's folder name, a sub-project's <project>/<slug>, or a Session recap's name")

@@ -89,12 +89,6 @@ class Projects(unittest.TestCase):
             roost.create_project("ok", "s")
         self.assertFalse((self.root / "nope").exists())
 
-    def test_project_new_command(self):
-        self.assertEqual(roost.run_command("project", ["new", "2026-10-x", "--summary", "A thing."]), 0)
-        self.assertTrue((self.root / "2026-10-x" / "README.md").exists())
-        self.assertEqual(roost.run_command("project", ["new", "2026-10-x", "--summary", "Again."]), 1)
-        self.assertEqual(roost.run_command("project", ["new", "2026-10-y"]), 0)  # a description is optional
-
     def ui(self):
         ui = object.__new__(roost.UI)
         ui.sessions, ui.msg, ui.page, ui.last_click = [], "", 10, (0, -1)
@@ -836,54 +830,6 @@ class SubProjects(unittest.TestCase):
         base = Path(self.tmp.name)
         return {p: (p.read_bytes() if p.is_file() else None) for p in base.rglob("*") if p.name != "config.json"}
 
-    # roost project new <project>/<slug>
-
-    def test_new_sub_project_writes_its_readme_and_handoffs(self):
-        self.project("rollout")
-        for slug, kind in [("alpha", "feature"), ("fix-1", "bugfix"), ("2nd-look", "research"), ("tidy", "chore")]:
-            code, _, err = self.run_cli(["new", f"rollout/{slug}", "--type", kind, "--summary", f"The {slug}  work."])
-            self.assertEqual(code, 0, err)
-            folder = self.root / "rollout" / "sub" / slug
-            self.assertTrue((folder / "handoffs").is_dir(), slug)
-            meta = roost.frontmatter((folder / "README.md").read_text())
-            self.assertEqual({k: meta.get(k) for k in ("description", "type", "status", "sessions")},
-                             {"description": f"The {slug} work.", "type": kind, "status": "active", "sessions": []})
-        self.assertFalse((self.root / "rollout" / "alpha").exists())  # under sub/, not beside it
-
-    def test_new_sub_project_refuses_and_creates_nothing(self):
-        self.project("rollout")
-        self.assertEqual(self.run_cli(["new", "rollout/alpha", "--type", "feature", "--summary", "First."])[0], 0)
-        refused = [
-            (["new", "rollout/beta", "--type", "epic", "--summary", "s"], "unknown type"),
-            (["new", "rollout/beta", "--summary", "s"], "no --type for a sub-project"),
-            (["new", "toplevel", "--type", "feature", "--summary", "s"], "--type for a top-level project"),
-            (["new", "nope/beta", "--type", "feature", "--summary", "s"], "parent doesn't exist"),
-            (["new", "rollout/Beta", "--type", "feature", "--summary", "s"], "uppercase slug"),
-            (["new", "rollout/-beta", "--type", "feature", "--summary", "s"], "slug starting with a hyphen"),
-            (["new", "rollout/be_ta", "--type", "feature", "--summary", "s"], "underscore in slug"),
-            (["new", "rollout/be.ta", "--type", "feature", "--summary", "s"], "dot in slug"),
-            (["new", "rollout/alpha/deeper", "--type", "feature", "--summary", "s"], "sub-project of a sub-project"),
-            (["new", "../beta", "--type", "feature", "--summary", "s"], ".. as the project"),
-            (["new", "rollout/..", "--type", "feature", "--summary", "s"], ".. as the slug"),
-            (["new", "rollout/../beta", "--type", "feature", "--summary", "s"], ".. in the middle"),
-            (["new", "rollout/alpha", "--type", "bugfix", "--summary", "Again."], "already exists"),
-        ]
-        before = self.tree()
-        for argv, why in refused:
-            code, _, err = self.run_cli(argv)
-            self.assertNotIn(code, (0, None), why)
-            self.assertTrue(err.strip(), why)
-            self.assertEqual(self.tree(), before, why)
-        self.assertEqual(roost.frontmatter((self.root / "rollout" / "sub" / "alpha" / "README.md").read_text())["description"],
-                         "First.")
-
-    def test_a_top_level_project_new_still_needs_no_type(self):
-        self.project("rollout")
-        self.assertEqual(self.run_cli(["new", "rollout/alpha", "--type", "chore", "--summary", "Sub."])[0], 0)
-        code, _, err = self.run_cli(["new", "plain", "--summary", "Top."])
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("type", roost.frontmatter((self.root / "plain" / "README.md").read_text()))
-
     # finding and reading them
 
     def test_find_project_finds_a_sub_project_by_its_id(self):
@@ -1593,23 +1539,6 @@ class Descriptions(unittest.TestCase):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 roost.set_label(two, bad)
             self.assertEqual(self.readme(two), before, repr(bad))
-
-    def test_project_new_takes_an_optional_description(self):
-        self.project("rollout")
-        for argv, folder, want in [(["new", "plain"], self.root / "plain", ""),
-                                   (["new", "said", "--description", "Said it."], self.root / "said", "Said it."),
-                                   (["new", "legacy", "--summary", "Old flag."], self.root / "legacy", "Old flag."),
-                                   (["new", "rollout/alpha", "--type", "feature"], self.root / "rollout" / "sub" / "alpha", ""),
-                                   (["new", "rollout/beta", "--type", "bugfix", "--description", "Toner."],
-                                    self.root / "rollout" / "sub" / "beta", "Toner.")]:
-            code, _, err = self.run_cli(argv)
-            self.assertEqual(code, 0, (argv, err))
-            self.assertEqual(roost.read_project(folder)["summary"], want, argv)
-            self.assertNotRegex(self.readme(folder), SUMMARY_LINE)
-        code, out, _ = self.run_cli(["new", "--help"])
-        self.assertEqual(code, 0)
-        self.assertIn("--description", out)
-        self.assertNotIn("--summary", out)  # it still works, but isn't offered
 
     def test_description_command_prints_or_sets_it(self):
         folder = self.project("p", "---\nstatus: active\nsessions: []\n---\n\n# P\n")
