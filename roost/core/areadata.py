@@ -128,7 +128,7 @@ def ensure_general():
 def open_tasks(folder):
     """Top-level unchecked tasks in the folder's TASKS.md."""
     try:
-        lines = (folder / "TASKS.md").read_text().splitlines()
+        lines = (folder / "TASKS.md").read_text().split("\n")
     except FileNotFoundError:
         return 0
     return sum(1 for line in lines if line.startswith("- [ ] "))
@@ -138,7 +138,7 @@ def stale_claims(folder, now=None):
     """Claims in the folder's TASKS.md older than STALE_HOURS."""
     now = now or datetime.now()
     try:
-        lines = (folder / "TASKS.md").read_text().splitlines()
+        lines = (folder / "TASKS.md").read_text().split("\n")
     except FileNotFoundError:
         return 0
     stamps = [datetime.strptime(m[1], "%Y-%m-%d %H:%M") for m in map(CLAIMED.fullmatch, lines) if m]

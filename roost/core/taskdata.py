@@ -25,7 +25,7 @@ def parse(text):
     """(preamble lines, {priority: [block, …]}, {priority: [other lines]}) where a block is a task's lines."""
     preamble, sections, extras = [], {p: [] for p in PRIORITIES}, {p: [] for p in PRIORITIES}
     current, block = None, None
-    for line in text.splitlines():
+    for line in text.split("\n"):   # newlines only, so no other separator can forge a line
         heading = HEADING.fullmatch(line)
         if heading:
             current, block = heading[1], None
@@ -137,10 +137,20 @@ def who_or_session(who):
 
 
 def save(folder, area, text, message, who, extra=()):
-    write_lines(tasks_md(folder), [text])
-    _, rel = areadata.area_of(tasks_md(folder))
+    """Write TASKS.md and commit it (with extra paths); if the commit fails, put TASKS.md back."""
+    path = tasks_md(folder)
+    before = path.read_text() if path.exists() else None
+    write_lines(path, [text])
+    _, rel = areadata.area_of(path)
     agent = who.split(":")[0]
-    areadata.commit(area, [rel, *extra], f"{agent}: {message}", agent, who)
+    try:
+        areadata.commit(area, [rel, *extra], f"{agent}: {message}", agent, who)
+    except ValueError:
+        if before is None:
+            path.unlink()
+        else:
+            write_lines(path, [before])
+        raise
 
 
 def stale(task, now):
@@ -151,16 +161,17 @@ def stale(task, now):
 
 def new_task(folder, title, priority="P2", blocked_by=(), done_when=None, now=None):
     """Add a task; returns its id."""
-    if not isinstance(title, str) or not title.strip() or "\n" in title or "\r" in title:
-        raise ValueError("a task's title is one line of text")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("a task needs a title")
+    areadata.check_log_field("title", title)   # it ends up in the log when the task closes
     if priority not in PRIORITIES:
         raise ValueError(f"priority {priority!r}: one of {', '.join(PRIORITIES)}")
     blocked_by = list(blocked_by or [])
     for b in blocked_by:
         if not TASK_ID.fullmatch(str(b)):
             raise ValueError(f"blocked by {b!r}: give task ids like T-3")
-    if done_when is not None and ("\n" in done_when or "\r" in done_when):
-        raise ValueError("done when is one line of text")
+    if done_when is not None:
+        areadata.check_log_field("done when", done_when)
     area = area_root(folder)
     who = who_or_session(None)
     with area_lock(area):
