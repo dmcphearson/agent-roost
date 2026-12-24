@@ -1,9 +1,9 @@
 """Notes: the person's scratchpad of Markdown files, and the editor that opens them."""
-import os, re, shlex, shutil, sys
+import os, re, shlex, shutil
 from datetime import datetime
 from pathlib import Path
 
-from roost.core.formatting import plain_text, redact, short, slug
+from roost.core.formatting import plain_text, slug
 from roost.core.mdfiles import frontmatter, readme_lines, unquote, write_lines, yaml_text
 from roost.core import config
 
@@ -95,27 +95,6 @@ def create_note(title, today=None, body=""):
     return new_file(config.NOTES, name, "\n".join([
         "---", f"title: {yaml_text(title)}", f"created: {today or datetime.now():%Y-%m-%d}", "project:",
         "sessions: []", "tags: []", "---", "", f"# {title}", ""] + ([body.strip(), ""] if body.strip() else [""])))
-
-
-def note_command(args):
-    body = " ".join(args.text)
-    if not body and not sys.stdin.isatty():
-        body = sys.stdin.read()
-    body, kinds = redact(body)
-    try:
-        path = create_note(args.title, body=body)
-    except (ValueError, OSError) as e:
-        print(f"roost note: {e}", file=sys.stderr)
-        return 1
-    if kinds:
-        print(f"roost note: redacted {len(kinds)} secret{'s' if len(kinds) != 1 else ''}", file=sys.stderr)
-    print(f"Saved {short(str(path))}")
-    return 0
-
-
-def note_flags(parser):
-    parser.add_argument("title", help="the note's title")
-    parser.add_argument("text", nargs="*", help="the note's text (or pipe it in on stdin)")
 
 
 def set_note_project(path, pid):

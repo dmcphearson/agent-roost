@@ -91,6 +91,8 @@ class Areas(unittest.TestCase):
     def test_taskdata_comes_after_areadata_in_modules(self):
         self.assertIn("core.areadata", package.MODULES)
         self.assertGreater(package.MODULES.index("core.taskdata"), package.MODULES.index("core.areadata"))
+        self.assertIn("core.skills", package.MODULES)
+        self.assertEqual(package.MODULES.index("core.skills"), package.MODULES.index("core.taskdata") + 1)
 
     def test_areas_live_in_roost_home(self):
         self.assertEqual(self.areas.areas_dir(), self.home / ".roost" / "areas")
