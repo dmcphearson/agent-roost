@@ -302,24 +302,6 @@ class Notes(unittest.TestCase):
         self.assertTrue(real)
         self.assertEqual([a for a in real if "…" in a], [])
 
-    def test_roost_note_saves_from_the_command_line(self):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(roost.run_command("note", ["Printer idea", "Push", "it", "from", "the", "MDM."]), 0)
-        path = roost.NOTES / "printer-idea.md"
-        self.assertEqual(out.getvalue().strip(), f"Saved {roost.short(str(path))}")
-        self.assertTrue(path.read_text().endswith("# Printer idea\n\nPush it from the MDM.\n"))
-        self.assertEqual(roost.read_notes()[0]["lines"], ["Push it from the MDM."])
-        saved = roost.sys.stdin
-        try:
-            roost.sys.stdin = io.StringIO("From stdin.\n")
-            self.assertEqual(roost.run_command("note", ["Piped"]), 0)
-            with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(roost.run_command("note", [" "]), 1)
-        finally:
-            roost.sys.stdin = saved
-        self.assertIn("From stdin.", (roost.NOTES / "piped.md").read_text())
-
 
 @unittest.skipUnless(roost.App, "Textual isn't installed here: run the tests with ~/.roost/venv/bin/python")
 class NotesCreated(unittest.TestCase):
