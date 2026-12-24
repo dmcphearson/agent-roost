@@ -73,7 +73,7 @@ COMMANDS = {
                     areadata.hook_flags, areadata.hook_command),
     "status": Command("areas and their projects: open tasks, reviews due, projects ready to close",
                       lambda p: None, lambda args: areadata.print_status()),
-    "task": Command("tasks: new <project> \"title\" · list <project> · show <id> · claim <id> · note <id> · status <id>",
+    "task": Command("tasks in TASKS.md: new \"title\" · list [--ready] · claim <id> · release <id> · done <id> (each takes --in area[/project])",
                     task_flags, task_command),
     "handoff": Command("write this Session's Handoff in its project, from a summary on stdin (/wrap-up runs it)",
                        handoff_flags, handoff_command),
