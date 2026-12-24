@@ -227,6 +227,39 @@ def release(folder, task_id, who=None, force=False):
         save(folder, area, render(preamble, sections, extras), f"release {task_id}", who)
 
 
+def release_mine(folder, who=None):
+    """Release every claim who holds in the folder's area (its TASKS.md and each project's), in one
+    commit. Returns the released ids, lowest first; commits nothing when there are none."""
+    area = area_root(folder)
+    who = who_or_session(who)
+    with area_lock(area):
+        changed, released = {}, []
+        for base in [area] + sorted((area / "projects").glob("*")):
+            if not tasks_md(base).is_file():
+                continue
+            preamble, sections, extras = parse(read_text(base))
+            mine = [(p, i, b) for p in PRIORITIES for i, b in enumerate(sections[p]) if task_of(b, p)["owner"] == who]
+            for p, i, block in mine:
+                sections[p][i] = [l for l in block if not l.startswith("  - Owner:")]
+                released.append(TASK.fullmatch(block[0])[1])
+            if mine:
+                changed[base] = (read_text(base), render(preamble, sections, extras))
+        if not released:
+            return []
+        released.sort(key=lambda t: int(t[2:]))
+        for base, (_, text) in changed.items():
+            write_lines(tasks_md(base), [text])
+        agent = who.split(":")[0]
+        try:
+            areadata.commit(area, [areadata.area_of(tasks_md(b))[1] for b in changed],
+                            f"{agent}: release {', '.join(released)}", agent, who)
+        except ValueError:
+            for base, (before, _) in changed.items():
+                write_lines(tasks_md(base), [before])
+            raise
+    return released
+
+
 def done(folder, task_id, who=None, now=None):
     """Close a task: remove it from TASKS.md and log it, in one commit."""
     area = area_root(folder)
@@ -268,8 +301,9 @@ def task_flags(parser):
     for action, text in [("claim", "claim a task (refused while someone else holds it)"),
                          ("release", "release your claim"), ("done", "close a task and log it")]:
         p = sub.add_parser(action, help=text)
-        p.add_argument("id", help="T-<n>")
+        p.add_argument("id", nargs="?" if action == "release" else None, help="T-<n>")
         if action == "release":
+            p.add_argument("--mine", action="store_true", help="release every claim you hold in the area")
             p.add_argument("--force", action="store_true", help="release someone else's claim")
         p.add_argument("--in", **where)
 
@@ -287,7 +321,14 @@ def task_command(args):
         elif args.action == "claim":
             previous = claim(folder, args.id)
             print(f"Claimed {args.id}" + (f" (took over a stale claim from {previous})" if previous else ""))
+        elif args.action == "release" and args.mine:
+            if args.id:
+                raise ValueError("give a task id or --mine, not both")
+            released = release_mine(folder)
+            print(f"Released {', '.join(released)}" if released else "No claims held.")
         elif args.action == "release":
+            if not args.id:
+                raise ValueError("give a task id, or --mine for every claim you hold")
             release(folder, args.id, force=args.force)
             print(f"Released {args.id}")
         else:
