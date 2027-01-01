@@ -342,6 +342,11 @@ class Pickup(AreaEnv):
                 self.assertEqual(out, "")
 
 
+FAKE_GITHUB = "ghp_" + "FAKE" * 9               # obviously fake: matches the github pattern only
+FAKE_TOKEN = "fakefakefake"
+FAKE_ANTHROPIC = "sk-ant-" + "fakefake" * 3
+
+
 class InboxNotes(AreaEnv):
     """roost note "text" [--in AREA[/PROJECT]] and skills.add_note(folder, text, who, now): one entry appended
     to the folder's inbox.md, committed in the area repo."""
@@ -486,6 +491,64 @@ class InboxNotes(AreaEnv):
                 self.assertTrue(err.strip())
                 self.assertEqual(self.tree(), before)
                 self.assertEqual(self.head(self.root() / "ops"), head)
+
+    # secrets are redacted before anything reaches inbox.md or the area's git history
+    def assert_kept_out(self, folder, *raw):
+        """None of the raw secrets is in the folder's inbox.md or anywhere in its area's git history."""
+        inbox = self.inbox(folder).read_text()
+        history = self.git(self.tasks.area_root(folder), "log", "-p", "--all")
+        for secret in raw:
+            self.assertNotIn(secret, inbox)
+            self.assertNotIn(secret, history)
+
+    def redaction_lines(self, err):
+        return [l for l in err.splitlines() if "redact" in l.lower()]
+
+    def test_note_command_redacts_secrets_before_writing_and_committing(self):
+        folder = self.area()
+        code, out, err = self.cli("note", [f"Rotate {FAKE_GITHUB} and token={FAKE_TOKEN} today", "--in", "ops"])
+        self.assertIn(code, (0, None), (out, err))
+        self.noted(out, folder)
+        self.assertEqual(self.last_entry(folder)[2],
+                         ["Rotate [REDACTED:github] and token=[REDACTED:token] today", ""])
+        self.assert_kept_out(folder, FAKE_GITHUB, FAKE_TOKEN)
+        self.assertEqual(self.changed(folder), [])
+        self.assertIn("roost note: redacted 2 secrets", err.splitlines())
+
+    def test_note_command_says_redacted_1_secret_for_one(self):
+        project = (self.area(), self.project())[1]
+        code, out, err = self.cli("note", [f"key {FAKE_GITHUB}", "--in", "ops/printers"])
+        self.assertIn(code, (0, None), (out, err))
+        self.noted(out, project)
+        self.assertEqual(self.last_entry(project)[2], ["key [REDACTED:github]", ""])
+        self.assert_kept_out(project, FAKE_GITHUB)
+        self.assertIn("roost note: redacted 1 secret", err.splitlines())
+
+    def test_note_command_says_nothing_about_redaction_without_secrets(self):
+        folder = self.area()
+        code, out, err = self.cli("note", ["Order toner, token budget is fine", "--in", "ops"])
+        self.assertIn(code, (0, None), (out, err))
+        self.noted(out, folder)
+        self.assertEqual(self.last_entry(folder)[2], ["Order toner, token budget is fine", ""])
+        self.assertEqual(self.redaction_lines(err), [], err)
+
+    def test_note_command_redacts_secrets_read_from_stdin(self):
+        folder = self.area()
+        code, out, err = self.cli("note", ["--in", "ops"],
+                                  stdin=f"First {FAKE_GITHUB}\nthen token={FAKE_TOKEN}\n")
+        self.assertIn(code, (0, None), (out, err))
+        self.noted(out, folder)
+        self.assertEqual(self.last_entry(folder)[2],
+                         ["First [REDACTED:github]", "then token=[REDACTED:token]", ""])
+        self.assert_kept_out(folder, FAKE_GITHUB, FAKE_TOKEN)
+        self.assertIn("roost note: redacted 2 secrets", err.splitlines())
+
+    def test_add_note_redacts_secrets_too(self):
+        folder = self.area()
+        self.skills.add_note(folder, f"Old key {FAKE_ANTHROPIC}\npassword={FAKE_TOKEN}", who="Pat Example", now=NOW)
+        self.assertEqual(self.last_entry(folder)[2],
+                         ["Old key [REDACTED:anthropic]", "password=[REDACTED:password]", ""])
+        self.assert_kept_out(folder, FAKE_ANTHROPIC, FAKE_TOKEN)
 
 
 class ReleaseMine(AreaEnv):
