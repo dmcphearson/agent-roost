@@ -5,7 +5,7 @@ import os, re, shutil, sys, tempfile, unicodedata
 from datetime import datetime
 from pathlib import Path
 
-from roost.core import areadata
+from roost.core import areadata, formatting
 from roost.core import taskdata
 
 BUNDLED = Path(__file__).resolve().parent.parent / "skills"
@@ -136,8 +136,8 @@ def check_note(text):
 
 def add_note(folder, text, who=None, now=None):
     """Append one entry to the folder's inbox.md and commit it in the area repo; returns the file.
-    A body line that would start an entry ("## ") is written as "\\## "."""
-    body = check_note(text)
+    Secrets are redacted first; a body line that would start an entry ("## ") is written as "\\## "."""
+    body, _ = formatting.redact(check_note(text))
     who = taskdata.who_or_session(who)
     now = now or datetime.now()
     area = taskdata.area_root(folder)
@@ -174,11 +174,13 @@ def note_command(args):
     if text is None:
         text = "" if sys.stdin.isatty() else sys.stdin.read()
     try:
-        check_note(text)   # before anything is touched, even the general area
+        text, kinds = formatting.redact(check_note(text))   # before anything is touched, even the general area
         path = add_note(areadata.log_target(args.where), text)
     except ValueError as e:
         print(f"roost note: {e}", file=sys.stderr)
         return 1
+    if kinds:
+        print(f"roost note: redacted {len(kinds)} secret{'s' if len(kinds) != 1 else ''}", file=sys.stderr)
     print(f"Noted in {path}")
     return 0
 
