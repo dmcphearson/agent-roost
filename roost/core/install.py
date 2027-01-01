@@ -12,6 +12,7 @@ from roost.core import plugin
 from roost.core import github
 from roost.core import terminals
 from roost.core import areadata
+from roost.core import skills
 from roost.core import system
 
 
@@ -180,6 +181,17 @@ def update_plugin(version):
     return 0
 
 
+def setup_skills():
+    """roost setup skills: pickup, wrap-up and note in ~/.agents/skills, linked for Claude Code."""
+    problems = dict(skills.setup_skills())
+    for name in sorted(p.name for p in skills.BUNDLED.iterdir() if (p / "SKILL.md").is_file()):
+        if name in problems:
+            print(f"  \033[33m!\033[0m Skill {name}: {problems[name]}")
+        else:
+            print(f"  \033[32m✓\033[0m Skill {name}")
+    return 1 if problems else 0
+
+
 def setup(only=None):
     """Interactive first-run setup: checks prerequisites, picks a terminal and the Projects folder,
     and installs the plugin. only="plugin" does just the plugin step."""
@@ -192,6 +204,8 @@ def setup(only=None):
         return areadata.setup_areas()
     if only == "hooks":
         return areadata.run_setup_hooks()
+    if only == "skills":
+        return setup_skills()
     ok = lambda m: print(f"  \033[32m✓\033[0m {m}")
     bad = lambda m: print(f"  \033[33m!\033[0m {m}")
     print()

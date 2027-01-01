@@ -25,7 +25,7 @@ from pathlib import Path
 
 from roost.core.sessiondata import ago, group, matches
 from roost.core.projectdata import project_command, project_flags
-from roost.core.notedata import note_command, note_flags
+from roost.core import skills
 from roost.core.taskdata import task_command, task_flags
 from roost.core.handoffs import handoff_command, handoff_flags, ledger_command, ledger_flags
 from roost.core.adopt import adopt_command, adopt_flags
@@ -56,11 +56,12 @@ def plain(sessions, query):
 Command = namedtuple("Command", "help flags run")
 COMMANDS = {
     "setup": Command("check prerequisites, choose the terminal and Projects folder, and install the plugin",
-                     lambda p: p.add_argument("step", nargs="?", choices=["plugin", "textual", "areas", "hooks"],
+                     lambda p: p.add_argument("step", nargs="?", choices=["plugin", "textual", "areas", "hooks", "skills"],
                                               help="plugin: only install and register roost's Claude Code plugin; "
                                                    "textual: only install Textual, which draws the screens, in ~/.roost/venv; "
                                                    "areas: choose the default agent and create the general area; "
-                                                   "hooks: register the commit hook with Claude Code and Vibe"),
+                                                   "hooks: register the commit hook with Claude Code and Vibe; "
+                                                   "skills: install the pickup, wrap-up and note skills in ~/.agents/skills"),
                      lambda args: install.setup(args.step)),
     "update": Command("install the latest release (Homebrew: brew upgrade roost)",
                       lambda p: None, lambda args: install.self_update()),
@@ -73,12 +74,14 @@ COMMANDS = {
                     areadata.hook_flags, areadata.hook_command),
     "status": Command("areas and their projects: open tasks, reviews due, projects ready to close",
                       lambda p: None, lambda args: areadata.print_status()),
-    "task": Command("tasks in TASKS.md: new \"title\" · list [--ready] · claim <id> · release <id> · done <id> (each takes --in area[/project])",
+    "pickup": Command("where an area or project stands, for a fresh Session: pickup [area[/project]]",
+                      skills.pickup_flags, skills.pickup_command),
+    "task": Command("tasks in TASKS.md: new \"title\" · list [--ready] · claim <id> · release <id>|--mine · done <id> (each takes --in area[/project])",
                     task_flags, task_command),
     "handoff": Command("write this Session's Handoff in its project, from a summary on stdin (/wrap-up runs it)",
                        handoff_flags, handoff_command),
-    "note": Command("save a note to your scratchpad (the Notes tab): note \"title\" [text], or the text on stdin",
-                    note_flags, note_command),
+    "note": Command("add a note to an area's or project's inbox.md: note \"text\" [--in area[/project]], or the text on stdin",
+                    skills.note_flags, skills.note_command),
     "ledger": Command("print a project's timeline: every Handoff's facts, oldest first",
                       ledger_flags, ledger_command),
     "adopt": Command("bring existing project folders into roost's project layout: plan, review each plan, then apply",

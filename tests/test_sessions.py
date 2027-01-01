@@ -760,7 +760,7 @@ class StartingSessions(unittest.TestCase):
         for heading in ["What I did", "What worked", "What failed and why", "Decisions", "Open questions", "Next"]:
             self.assertIn(f"### {heading}", skill)
         self.assertIn("roost project status <id> <value>", skill)
-        self.assertIn("roost project new <id>", skill)
+        self.assertIn("roost project new <area>/<project>", skill)
         self.assertIn("Safe to /clear or exit.", skill)
         for cmd in ["handoff", "project"]:  # every command the skill names exists
             self.assertIn(cmd, roost.COMMANDS)
